@@ -103,7 +103,7 @@ jobs:
   browser-regressions:
     needs: fast-checks
     if: github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release-check]')) || (github.event_name == 'workflow_dispatch' && inputs.full_release)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -146,7 +146,7 @@ jobs:
   # Paused Borrow and retired Arc Intelligence UI suites: kept runnable, never on push.
   legacy-regressions:
     if: github.event_name == 'workflow_dispatch' && inputs.legacy
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
