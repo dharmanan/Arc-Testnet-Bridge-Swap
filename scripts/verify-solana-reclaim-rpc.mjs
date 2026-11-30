@@ -78,14 +78,14 @@ async function test(name, p, check, o) {
   plan = { ...unavailable, ...p }; log = []; signs = 0; sent = []
   const r = await run(o).then(ok => ({ ok }), e => ({ error: e.message }))
   check(r)
-  assert.ok(!log.some(l => l.startsWith('solana.drpc.org')), 'dRPC is never called by reclaim')
+  assert.ok(!log.some(l => l.split(' ')[0] === 'solana.drpc.org'), 'dRPC is never called by reclaim')
   count++; console.log(`PASS ${name}`)
 }
 const after = l => log.slice(log.findIndex(x => x.includes('sendRawTransaction')))
 
 await test('reclaim candidates exclude dRPC only; the shared Solana RPC list used by other flows is unchanged', {}, () => {
   assert.deepEqual(sol.SOLANA_RECLAIM_RPCS, ['https://solana-rpc.publicnode.com', 'https://api.mainnet.solana.com', 'https://rpc.ankr.com/solana'])
-  assert.ok(SOLANA_MAINNET_CCTP.rpcUrls.includes('https://solana.drpc.org'), 'other Solana flows keep their list')
+  assert.ok(SOLANA_MAINNET_CCTP.rpcUrls.some(u => new URL(u).host === 'solana.drpc.org'), 'other Solana flows keep their list')
 })
 await test('A. all reads fail: the first provider\'s real cause is reported, not a later plan/auth message; no signature',
   { 'solana-rpc.publicnode.com': { read: DOWN }, 'api.mainnet.solana.com': { read: LIMIT } },

@@ -38,7 +38,7 @@ export function HashLookup() {
           <ul className="list-disc pl-5">{result.program.thirdPartyPortions.map(portion => { const pct = /^([0-9.]+)%/.exec(portion)?.[1]; return <li key={portion}>{pct ? `${pct}% of the amount received was taken as a fee by another address.` : 'A fee was taken by another address.'}</li> })}</ul>
         </div>}
         <p className="text-xs text-slate-600">This transaction isn’t among the swaps saved in this browser, so it can’t be compared with a swap you reviewed. Only what the network shows is listed.</p>
-        <a href={ARC_EXECUTION_EXPLORER + result.hash} target="_blank" rel="noopener noreferrer" className="block text-[#2F6E0C] underline">View on Arc Explorer</a>
+        {/^0x[0-9a-fA-F]{64}$/.test(result.hash) && <a href={ARC_EXECUTION_EXPLORER + encodeURIComponent(result.hash)} target="_blank" rel="noopener noreferrer" className="block text-[#2F6E0C] underline">View on Arc Explorer</a>}
         <details className="text-xs text-slate-500"><summary className="cursor-pointer">Technical details</summary>
           <ul className="mt-1 space-y-1 break-all">
             <li>Transaction: {result.hash}</li><li>From {result.from} · nonce {result.nonce} · block {result.blockNumber}{result.final ? '' : ' · not yet two blocks deep'}</li>

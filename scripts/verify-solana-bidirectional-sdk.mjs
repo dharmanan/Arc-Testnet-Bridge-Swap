@@ -81,13 +81,14 @@ function evmRpc(method,params){
  throw Error('UNHANDLED_EVM_RPC '+method)
 }
 const PRODUCTION_BRIDGE_KIT_OPTIONS={disableErrorReporting:true}
+const isIris=u=>{try{return new URL(u).host==='iris-api.circle.com'}catch{return false}}
 globalThis.fetch=async(url,init)=>{
  const u=String(url)
  // F5: Circle SDK telemetry is recorded separately; it is not an operational Circle API call.
  if(u.endsWith('/v1/stablecoinKits/logs')){s.telemetry.push(JSON.parse(init.body));return new Response('{}',{status:200})}
  s.calls.push(u.includes('iris-api')?'circle':JSON.parse(init.body).method)
- if(u.includes('iris-api.circle.com')&&u.includes('/fees/'))return new Response(JSON.stringify([{finalityThreshold:1000,minimumFee:'0.3'},{finalityThreshold:2000,minimumFee:'0'}]),{status:200})
- if(u.includes('iris-api.circle.com')){assert.ok(!init?.method||init.method==='GET','no re-attestation POST');return new Response(JSON.stringify(s.badAttestation?{messages:[{...s.attestation,message:null}]}:{messages:[s.attestation]}),{status:200})}
+ if(isIris(u)&&u.includes('/fees/'))return new Response(JSON.stringify([{finalityThreshold:1000,minimumFee:'0.3'},{finalityThreshold:2000,minimumFee:'0'}]),{status:200})
+ if(isIris(u)){assert.ok(!init?.method||init.method==='GET','no re-attestation POST');return new Response(JSON.stringify(s.badAttestation?{messages:[{...s.attestation,message:null}]}:{messages:[s.attestation]}),{status:200})}
  const q=JSON.parse(init.body);const run=x=>({jsonrpc:'2.0',id:x.id,result:x.method.startsWith('eth_')?evmRpc(x.method,x.params):solRpc(x.method,x.params)})
  if(!q||(!Array.isArray(q)&&q.jsonrpc!=='2.0'))throw Error('NETWORK_FORBIDDEN')
  return new Response(JSON.stringify(Array.isArray(q)?q.map(run):run(q)),{status:200})

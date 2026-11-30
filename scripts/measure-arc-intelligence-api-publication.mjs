@@ -213,7 +213,7 @@ try {
     const usd = [...html.matchAll(/<dd\b([^>]*data-usd-action="([^"]+)"[^>]*)>([\s\S]*?)<\/dd>/g)].map(m => ({
       field: m[2], micros: /data-usd-micros="([^"]+)"/.exec(m[1])?.[1],
       // Compare browser textContent, not React's HTML entity representation of an exact value such as <$0.01.
-      text: m[3].replace(/<[^>]*>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&') }));
+      text: m[3].split(/<[^>]*>/).join('').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&') }));
     responsiveFixtures.push({ name: window, html, usd });
     sampleHeap();
     windowResults.push({ window, fields, counts, schemaErrors: data.readErrors, verifiedHours: s.coverage.storedHours,

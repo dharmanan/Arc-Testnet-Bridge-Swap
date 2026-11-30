@@ -90,7 +90,7 @@ export function recordMainnetSolanaActivity(
     id: duplicate?.id
       ?? (typeof globalThis.crypto?.randomUUID === 'function'
         ? globalThis.crypto.randomUUID()
-        : `solana-mainnet-${Date.now()}-${Math.random().toString(36).slice(2)}`),
+        : `solana-mainnet-${Date.now()}-${globalThis.crypto.getRandomValues(new Uint32Array(2)).join('')}`),
     createdAt: input.createdAt ?? duplicate?.createdAt ?? Date.now(),
     ...duplicate,
     ...input,

@@ -115,7 +115,7 @@ function newInstanceId(): string {
   try {
     return globalThis.crypto.randomUUID()
   } catch {
-    return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`
+    return `${Date.now().toString(36)}${globalThis.crypto.getRandomValues(new Uint32Array(2)).join('')}`
   }
 }
 

@@ -100,7 +100,7 @@ export function releaseStalePrepared(evmWallet: string, solanaWallet: string, ke
 
 export function createSolanaSendAttempt(input: Pick<SolanaSendAttempt, 'direction' | 'evmWallet' | 'solanaWallet' | 'amount' | 'arcBlockBefore'>) {
   const now = Date.now()
-  const id = typeof globalThis.crypto?.randomUUID === 'function' ? globalThis.crypto.randomUUID() : `solana-send-${now}-${Math.random().toString(36).slice(2)}`
+  const id = typeof globalThis.crypto?.randomUUID === 'function' ? globalThis.crypto.randomUUID() : `solana-send-${now}-${globalThis.crypto.getRandomValues(new Uint32Array(2)).join('')}`
   return persist({ ...input, id, createdAt: now, updatedAt: now, phase: 'prepared' })
 }
 

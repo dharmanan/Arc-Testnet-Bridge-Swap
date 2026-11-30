@@ -19,7 +19,7 @@ const phantom = mode => `(() => { const listeners = {}; window.phantomTest = { c
   const key = { toBase58: () => '${SOL}', toString: () => '${SOL}' }
   const provider = { isPhantom: true, publicKey: null,
     on: (e, f) => { (listeners[e] ||= []).push(f) }, off: (e, f) => { listeners[e] = (listeners[e] || []).filter(x => x !== f) },
-    connect: async () => { window.phantomTest.calls.push('connect'); if (${JSON.stringify(mode)} === 'reject') { throw new Error('User rejected the request.') } provider.publicKey = key; return { publicKey: key } },
+    connect: async () => { window.phantomTest.calls.push('connect'); if (window.phantomMode === 'reject') { throw new Error('User rejected the request.') } provider.publicKey = key; return { publicKey: key } },
     disconnect: async () => { window.phantomTest.calls.push('disconnect'); provider.publicKey = null },
     signTransaction: async () => { window.phantomTest.calls.push('sign'); throw new Error('no signing in tests') } }
   window.phantom = { solana: provider } })()`
@@ -46,7 +46,7 @@ try {
     const context = await browser.newContext({ viewport: { width, height }, isMobile: mobile, hasTouch: mobile })
     const blocked = []
     await context.route('**/*', route => { const u = new URL(route.request().url()); if (u.hostname === '127.0.0.1') return route.continue(); blocked.push(u.href); return route.abort() })
-    if (phantomMode) await context.addInitScript(phantom(phantomMode))
+    if (phantomMode) { await context.addInitScript(mode => { window.phantomMode = mode }, phantomMode); await context.addInitScript(phantom(phantomMode)) }
     if (slushInjected) await context.addInitScript(injectedSlush)
     await context.addInitScript(n => { try { if (!sessionStorage.getItem('seeded')) { localStorage.setItem('machina_app_network', n); sessionStorage.setItem('seeded', '1') } } catch {} }, network)
     const page = await context.newPage(); page.on('pageerror', e => errors.push(`${width}: ${e.message}`))

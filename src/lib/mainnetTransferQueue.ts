@@ -77,7 +77,7 @@ function createId() {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
     return globalThis.crypto.randomUUID()
   }
-  return `mainnet-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  return `mainnet-${Date.now()}-${globalThis.crypto.getRandomValues(new Uint32Array(2)).join('')}`
 }
 
 function normalizeWallet(address: string) {

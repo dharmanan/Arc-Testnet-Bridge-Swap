@@ -76,7 +76,7 @@ export function latestReceiveEntry(sourceTxHash: string) {
   return readReceiveEntries().filter(e => e.sourceTxHash === sourceTxHash.toLowerCase()).sort((a, b) => b.createdAt - a.createdAt)[0]
 }
 export function createReceiveEntry(sourceTxHash: string, owner: string, now = Date.now()) {
-  const id = typeof globalThis.crypto?.randomUUID === 'function' ? globalThis.crypto.randomUUID() : `recv-${now}-${Math.random().toString(36).slice(2)}`
+  const id = typeof globalThis.crypto?.randomUUID === 'function' ? globalThis.crypto.randomUUID() : `recv-${now}-${globalThis.crypto.getRandomValues(new Uint32Array(2)).join('')}`
   return persist({ id, sourceTxHash: sourceTxHash.toLowerCase(), owner, phase: 'prepared', createdAt: now, updatedAt: now })
 }
 

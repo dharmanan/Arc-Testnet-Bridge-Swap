@@ -160,7 +160,7 @@ export async function readEarnAttempt(client: any, account: string) {
 }
 
 export function createEarnRecord(input: { account: string; vault: string; action: EarnAction; amount: string; amountRaw: bigint; attemptNonce: number; attemptBlock: number; shareBalanceRaw?: bigint }) {
-  const id = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`
+  const id = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${globalThis.crypto.getRandomValues(new Uint32Array(2)).join('')}`
   return saveEarnRecord({
     id,
     account: input.account.toLowerCase(),

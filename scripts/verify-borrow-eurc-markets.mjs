@@ -26,7 +26,7 @@ const response=await handleArcEurcMarkets({method:'GET',send,fetchImpl:async (ur
 }})
 assert.equal(response.status,200)
 assert.equal(JSON.parse(response.body).executionAvailable,false)
-assert.match(calls[0].url,/api.morpho.org/)
+assert.equal(new URL(calls[0].url).host,'api.morpho.org')
 assert.match(calls[0].body,/5042/)
 assert.equal((await handleArcEurcMarkets({method:'POST',send})).status,405)
 assert.equal((await handleArcEurcMarkets({method:'GET',query:{url:'evil'},send})).status,400)
