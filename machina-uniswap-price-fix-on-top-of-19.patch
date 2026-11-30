@@ -1,0 +1,661 @@
+diff --git a/api/uniswap-arc-preview.ts b/api/uniswap-arc-preview.ts
+--- a/api/uniswap-arc-preview.ts
++++ b/api/uniswap-arc-preview.ts
+@@ -1,4 +1,5 @@
+ import { prepareArcPreview } from './_lib/uniswap-arc-preview'
++import { validateArcReview } from '../src/lib/uniswapArcPolicy'
+ 
+ interface Request { method?: string; headers: Record<string, string | string[] | undefined>; body?: unknown }
+ interface Response { setHeader(name: string, value: string): void; status(code: number): Response; json(body: unknown): void }
+@@ -10,6 +11,8 @@
+   if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); return res.status(405).json({ error: 'method_not_allowed' }) }
+   const origin = process.env.UNISWAP_ARC_ALLOWED_ORIGIN
+   if (!origin || req.headers.origin !== origin || req.headers['content-type'] !== 'application/json') return res.status(403).json({ error: 'preview_origin_blocked' })
++  const requestId = req.headers['x-preview-request-id']
++  if (requestId !== undefined && (typeof requestId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestId))) return res.status(400).json({ error: 'invalid_preview_request' })
+   const now = Date.now()
+   if (now - windowStart >= 60000) { windowStart = now; count = 0 }
+   if (++count > 20) return res.status(429).json({ error: 'preview_rate_limited' })
+@@ -18,6 +21,10 @@
+     if (!text || Buffer.byteLength(text, 'utf8') > 8192) return res.status(413).json({ error: 'request_too_large' })
+     // Key is never accepted from the browser, logged or returned to the browser.
+     const review = await prepareArcPreview(JSON.parse(text), process.env.UNISWAP_TRADING_API_KEY ?? '')
++    const serverTime = Date.now()
++    validateArcReview(review, { owner: review.request.owner, chainId: 5042, connected: true }, serverTime)
++    if (typeof requestId === 'string') res.setHeader('X-Preview-Request-Id', requestId)
++    res.setHeader('X-Preview-Server-Time', String(serverTime))
+     return res.status(200).json(review)
+   } catch {
+     // Neither upstream errors nor request bodies (potentially containing secrets) escape.
+diff --git a/docs/uniswap-arc-native-review.md b/docs/uniswap-arc-native-review.md
+--- a/docs/uniswap-arc-native-review.md
++++ b/docs/uniswap-arc-native-review.md
+@@ -1,4 +1,6 @@
+ # Machina Bridge — Uniswap Arc Swap ekranı entegrasyonu
++
++> Bu belge önceki UI tesliminin kaydıdır. Son fiyat/zamanlama düzeltmesi ve canlı doğrulama sınırı için [güncel rapora](uniswap-arc-preview-price-fix.md) bakın.
+ 
+ ## Bu teslimin sonucu
+ 
+diff --git a/docs/uniswap-arc-preview-price-fix.md b/docs/uniswap-arc-preview-price-fix.md
+new file mode 100644
+--- /dev/null
++++ b/docs/uniswap-arc-preview-price-fix.md
+@@ -0,0 +1,158 @@
++# Uniswap Arc Preview — fiyat gösterimi / saat ve hata teşhisi düzeltmesi
++
++## Sonuç ve erişim sınırı
++
++**Kanıtlanan kod kusuru düzeltildi; bildirilen Codespaces canlı olayının gerçek
++ret aşaması bu ortamdan kesinleştirilemedi (BLOCKED).**
++
++İstenen `/workspaces/machina-uniswap-ui.eGLbKT/repo` bu oturuma bağlı değildir;
++`ls` bu yol için `No such file or directory` döndürdü. O worktree'de dosya
++okunmadı/değiştirilmedi, oradaki HTTP/browser log'una erişilmedi. Çalışma önceki
++teslimin bu ortamda bulunan aynı detached kopyasında yapıldı:
++`/tmp/machina-uniswap-native-uwnqxxmy`, base
++`b97f57c4a627331eb7f31d4575961b658118dcc0`.
++Codespaces'teki mevcut dosyaların bu kopyayla birebir aynı olduğu iddia edilmez.
++
++Kullanıcının verdiği **0.1 USDC → EURC / HTTP 200 / simulation passed / yeterli
++native bakiye** bilgisi terminalden aynı API'ye başarılı çağrıyı kanıtlar.
++Tarayıcı isteğinin HTTP durumunu, Origin'ini veya response validation hatasını
++kanıtlamaz. Bu yüzden gerçek olayın kesin nedeni olarak saat farkı veya Origin
++uyuşmazlığı ilan edilmedi; kullanıcıdan aynı testleri yeniden yapması istenmedi.
++
++| Aşama | Bildirilen canlı olaya dair kanıt | Bu tur doğrulanan |
++| --- | --- | --- |
++| Terminal → API | Kullanıcı kanıtıyla 200, simulation passed | Yeniden canlı çağrı yapılmadı |
++| Browser HTTP / Origin | Gerçek status/Origin erişilemiyor | HTTP 403/429/503 ayrımı kontrollü browser testinde PASS; Origin politikası aynen korundu |
++| JSON / response şeması | Canlı response erişilemiyor | Bozuk şema ve eski/uyumsuz protokol kesin ret |
++| Wallet/request context | Canlı trace erişilemiyor | Pair/amount/account/chain değişimi ve pending iptali PASS |
++| İstemci/sunucu saati | Canlı offset ölçülmedi | Eski kodda -60 saniye offset ile HTTP 200 yanıtın UI'da reddi yeniden üretildi |
++| Teklif süresi | Canlı zaman alanları erişilemiyor | Eski TTL/deadline reddi ve yeni muhafazakâr zaman hesabı PASS |
++
++## Kanıtlanan kusur
++
++Önceki patch'in `src/lib/uniswapArcPreview.ts` satır 45'i farklı makinelerin
++wall-clock değerlerini doğrudan karşılaştırıyordu:
++
++```ts
++review.requestStartedAt < startedAt - 2000 || review.requestStartedAt > Date.now()
++```
++
++Tarayıcı sunucudan gerideyse `requestStartedAt > Date.now()`; yeterince ilerideyse
++`requestStartedAt < startedAt - 2000` olur. Böylece HTTP 200 ve geçerli ekonomik
++plan tazelik yerine saat offset'i nedeniyle reddedilir. Sonraki
++`validateArcReview(..., Date.now())` ve UI'nın yerel saate göre expiry hesabı da
++aynı hatalı saat varsayımını taşıyordu. Bütün bu durumlar UI'da aynı genel
++`Preview blocked or unavailable` mesajına indirgeniyordu.
++
++Düzeltmeden önce gerçek Chromium/React/wagmi test connector'ı ile
++`UNISWAP_UI_CLOCK_SKEW_MS=-60000 node scripts/verify-uniswap-arc-ui.mjs`
++çalıştırıldı. EURC için kontrollü geçerli HTTP 200 yanıtına rağmen fiyat başlığı
++oluşmadı ve pozitif test timeout ile FAIL oldu. Bu, **sentetik API/RPC üzerinde
++browser regresyonudur; canlı Codespaces veya Uniswap kanıtı değildir.**
++
++## Yapılan düzeltme ve satır kanıtları
++
++- `src/lib/uniswapArcPreview.ts:70`: browser kriptografik rastgele request UUID'si
++  oluşturur, same-origin POST'ta `X-Preview-Request-Id` gönderir; browser cache
++  kullanılmaz. Request key, generation, wallet/chain ve iptal kontrolleri korunur.
++- `api/uniswap-arc-preview.ts:14`: verilen UUID biçimi doğrulanır. Origin ve exact
++  JSON Content-Type kontrolü satır 12'de aynen kalır; wildcard/forwarded-host
++  güveni, Origin fallback veya yeni izin listesi eklenmez.
++- `api/uniswap-arc-preview.ts:24`: handler geçerli review'u göndermeden hemen önce
++  sunucu saatiyle tekrar doğrular; başarılı yanıtta aynı request UUID'si ve
++  `X-Preview-Server-Time` döndürür. Header'lar secret veya API imzası değildir;
++  same-origin/TLS yanıtını ilgili taze browser isteğiyle eşleştiren protokoldür.
++- `src/lib/uniswapArcPreview.ts:98`: exact nonce eşleşmesi ve güvenli integer sunucu
++  zamanı zorunludur. Eksik header, yanlış nonce, geçersiz zaman veya 22 saniyeyi
++  aşan ölçülen istek kabul edilmez. Eski API sürümüne sessiz fallback yoktur.
++- `src/lib/uniswapArcPreview.ts:105`: kabul anındaki muhafazakâr sunucu zamanı
++  `serverResponseTime + ceil(fullMeasuredRTT)` olarak alınır. Ağ ve işlem süresi
++  kalan TTL'den düşülür; skew toleransı eklenerek 30 saniye uzatılmaz. Tam RTT
++  response stamp'inden sonraki gecikme için üst sınır olarak kullanılır.
++- `src/lib/uniswapArcPreview.ts:39`: daha sonraki yaş, monotonic geçen süre ile
++  pozitif wall-clock geçen sürenin maksimumudur. Saati geri almak TTL'yi uzatmaz;
++  ileri atlama/sleep süresi muhafazakâr şekilde quote'u sona erdirir. Monotonic
++  reset ret verir. Deadline ve aynı ekonomik validator bu sunucu zamanında her
++  kullanımda yeniden çalışır.
++- `src/components/UniswapArcPreview.tsx:29`: fiyat/kalan süre artık server/reader
++  tazeliğinden gelir. Ekran yerel tarihi mutlak expiry ile karşılaştırmaz. Render
++  tick'i saat değeri değişmese de 500 ms'de ilerler.
++- `src/lib/uniswapArcPreview.ts:8`, `src/components/UniswapArcPreview.tsx:62`:
++  allowlist hata sınıfları üzerinden anlaşılır HTTP/Origin, rate-limit, transport,
++  şema, tazelik, expiry, context, policy veya cancellation mesajı gösterilir.
++  Raw upstream response, exception message, URL, API key veya server stack
++  UI'ya/log'a aktarılmaz. HTTP durum kodu güvenli tanı bilgisi olarak gösterilir.
++
++## Güvenlik sınırı
++
++`validateArcReview`, router/runtime hash, chain 5042, calldata canonical kuralları,
++V4/V3 ekonomik şartlar, USDC 18/6 decimal eşlemesi, output minimumu, gas/bakiye,
++refund ve izin kontrolleri gevşetilmedi. `uniswapArcPolicy.ts` ve preparation
++servisi bu tur değiştirilmedi. Arşiv JSON'larının byte/hash'leri korunur.
++
++`MAINNET_SWAP_WRITES_ENABLED=false`, `UNISWAP_ARC_WRITES_ENABLED=false`,
++`writesEnabled=false`, `executionBound=false`. Her submit çağrısının hard stop'u
++ve disabled UI butonu korunur. Gerçek approval, cüzdan imzası, Swap veya transfer
++yoktur. Yeni branch/commit/push/deployment, dependency güncellemesi veya Railway,
++Intelligence, Bridge, Earn ve Borrow müdahalesi yapılmadı.
++
++Yeni client ile API handler aynı kümülatif patch'te birlikte güncellenmelidir.
++Eski API/proxy freshness header'larını sağlamazsa yeni client açık bir protokol
++mesajıyla güvenli ret verir; doğrulama atlanmaz. Origin uyuşmazlığı varsa bu
++patch ona izin vermez; güvenli HTTP 403 mesajını gösterir. Gerçek Origin değerini
++ölçmeden izin politikasını otomatik değiştirmek yapılmadı.
++
++Muhafazakâr RTT hesabı uzun süren yanıtları 30 saniye dolmadan da reddedebilir;
++bu bilinen güvenli kullanılabilirlik tercihidir. TTL veya timeout artırılmadı.
++
++## Test sonuçları
++
++| Kontrol | Sonuç / kanıt türü |
++| --- | --- |
++| Önceki decoder/güvenlik suite'i | **37/37 PASS**, eski gerçek archive + mock/negatif kontroller |
++| Yeni zamanlama/hata/API protokol suite'i | **8/8 PASS**, kontrollü saat/HTTP; dış istek sıfır |
++| Gerçek Chromium arayüz suite'i | **16/16 PASS**, gerçek React/wagmi mock connector; HTTP/RPC test double |
++| Chromium 0.1 USDC → EURC | **PASS**, offset ±60 sn ve ±1 saat; sentetik quote, bounded TTL |
++| Eski quote, eksik freshness, yanlış UUID, economic mutation | **Kesin ret PASS** |
++| TypeScript server/API/Vite adapter | **PASS** |
++| Production build (uygulama TypeScript dahil) | **PASS** |
++| Lint | **PASS** |
++| Gerçek API + gerçek connector/browser round-trip | **BLOCKED**, Codespaces erişimi ve canlı trace yok |
++
++Komutlar:
++
++```sh
++node scripts/verify-uniswap-arc-preview.mjs
++node scripts/verify-uniswap-arc-timing.mjs
++node scripts/verify-uniswap-arc-ui.mjs
++./node_modules/.bin/tsc --noEmit -p tsconfig.uniswap-arc.json
++npm run build
++npm run lint
++```
++
++Browser pozitif 0.1 USDC testinde fiyat 0.089011 EURC, minimum 0.088565 EURC
++sentetik fixture ölçeklemesinden gelir; bunlar **canlı piyasa fiyatı değildir**.
++Orijinal ZIP JSON'larına dokunulmaz. UI testinde HTTP 403/429/503, bozuk/expired
++review, context değişimleri ve Circle paneline geçiş de doğrulanır. Dış browser
++isteği ve uncaught browser hata sayısı sıfırdır. İzole test Vite config'inde eski
++buffer externalization uyarısı bulunur; production config alias'ı korunur.
++
++Önceki teslimde PASS olan Borrow/Activity suite'leri bu tur yeniden çalıştırılmadı;
++ilgili kaynaklara müdahale edilmedi. Eski 13 Chromium grubu korundu ve 3 yeni
++fiyat/zamanlama/hata grubu eklenerek 16'ya çıkarıldı. TypeScript/build/lint tamamı
++son kod üzerinde sıfır çıkış koduyla bitti. Build'in önceki annotation/chunk
++uyarıları hata değildir.
++
++## Paketleme ve önceki patch'in korunması
++
++Önceki `uniswap-arc-native-cumulative.patch` **değiştirilmedi**; SHA256:
++`ca4eb34fadea309c00567d87b39d26fdec9375df2f5c0e18c6a4a7ccf635c760`.
++Ayrıca aynı bytes `uniswap-arc-native-before-price-fix.patch` olarak saklandı.
++
++Yeni çıktı `uniswap-arc-native-price-fix-cumulative.patch`, base
++`b97f57c4a627331eb7f31d4575961b658118dcc0` üzerinden önceki kapsamın tamamı ve
++bu düzeltmeleri içeren **21 dosyalık tek kümülatif patch**'tir; incremental değildir.
++Temiz base arşivinde `git apply --check --whitespace=error`, gerçek uygulama ve
++21 dosyanın byte düzeyinde karşılaştırılması paketleme kontrolüdür.
++Yeni SHA256 yanında `uniswap-arc-native-price-fix-SHA256SUMS.txt` dosyasındadır.
++Ana checkout temiz, detached HEAD base'te ve normal git index'i değişmemiş kalır.
+diff --git a/scripts/verify-uniswap-arc-preview.mjs b/scripts/verify-uniswap-arc-preview.mjs
+--- a/scripts/verify-uniswap-arc-preview.mjs
++++ b/scripts/verify-uniswap-arc-preview.mjs
+@@ -163,18 +163,18 @@
+ })
+ await test('browser reads same-origin only, verifies response, and invalidates changed contexts', async () => {
+   let ctx={owner,chainId:5042,connected:true}
+-  const reader=createUniswapArcPreviewReader(()=>ctx,async(url,init)=>{assert.equal(url,'/api/uniswap-arc-preview');assert.equal(Object.keys(init.headers).length,1);return Response.json(goodReview)})
++  const reader=createUniswapArcPreviewReader(()=>ctx,async(url,init)=>{assert.equal(url,'/api/uniswap-arc-preview');assert.equal(Object.keys(init.headers).length,2);return Response.json(goodReview,{headers:{'X-Preview-Request-Id':init.headers['X-Preview-Request-Id'],'X-Preview-Server-Time':String(Date.now())}})})
+   await reader.read(request);assert.ok(reader.current(request,now));assert.equal(reader.current({...request,amount:'2'},now),null)
+   await reader.read(request);ctx={...ctx,owner:wrong};assert.equal(reader.current(request,now),null)
+-  await assert.rejects(reader.read(request),/wallet_context_changed/)
++  await assert.rejects(reader.read(request),error=>error.code==='context')
+ })
+ await test('browser cancellation and concurrent duplicate readers cannot publish stale reviews', async () => {
+   let release
+   const ctx={owner,chainId:5042,connected:true}
+   const reader=createUniswapArcPreviewReader(()=>ctx,()=>new Promise(resolve=>{release=resolve}))
+   const pending=reader.read(request)
+-  await assert.rejects(createUniswapArcPreviewReader(()=>ctx).read(request),/preview_busy/)
+-  reader.invalidate();release(Response.json(goodReview));await assert.rejects(pending,/stale_preview/);assert.equal(reader.current(request),null)
++  await assert.rejects(createUniswapArcPreviewReader(()=>ctx).read(request),error=>error.code==='busy')
++  reader.invalidate();release(Response.json(goodReview));await assert.rejects(pending,error=>error.code==='cancelled');assert.equal(reader.current(request),null)
+ })
+ await test('server handler requires configured origin, rejects methods/body and sanitizes failures', async () => {
+   const previousOrigin=process.env.UNISWAP_ARC_ALLOWED_ORIGIN, previousKey=process.env.UNISWAP_TRADING_API_KEY
+diff --git a/scripts/verify-uniswap-arc-timing.mjs b/scripts/verify-uniswap-arc-timing.mjs
+new file mode 100644
+--- /dev/null
++++ b/scripts/verify-uniswap-arc-timing.mjs
+@@ -0,0 +1,117 @@
++// Deterministic protocol/error regressions; HTTP/RPC/clock are test doubles. No live API or writes.
++import assert from 'node:assert/strict'
++import { createRequire } from 'node:module'
++import { readFileSync } from 'node:fs'
++import { fileURLToPath } from 'node:url'
++const require = createRequire(import.meta.url), ts = require('typescript')
++require.extensions['.ts'] = (mod, file) => mod._compile(ts.transpileModule(readFileSync(file, 'utf8'), { fileName: file,
++  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText, file)
++const root = fileURLToPath(new URL('..', import.meta.url))
++let network = 0
++globalThis.fetch = async () => { network++; throw new Error('external_network_forbidden') }
++const p = require(`${root}src/lib/uniswapArcPolicy.ts`)
++const server = require(`${root}api/_lib/uniswap-arc-preview.ts`)
++const handler = require(`${root}api/uniswap-arc-preview.ts`).default
++const { createUniswapArcPreviewReader, ArcPreviewError, uniswapArcPreviewErrorMessage } = require(`${root}src/lib/uniswapArcPreview.ts`)
++const { decodeFunctionData, encodeFunctionData } = require('viem')
++const raw = JSON.parse(readFileSync(`${root}scripts/fixtures/uniswap-arc/USDC-EURC.json`, 'utf8'))
++const base = Date.now()
++const request = { chainId: 5042, tokenIn: 'USDC', tokenOut: 'EURC', owner: raw.swapTransaction.from, recipient: raw.swapTransaction.from, amount: '1', minimumOutput: '1', slippageBps: 50, maxNetworkFee: '100000000000000000' }
++const ctx = { owner: request.owner, chainId: 5042, connected: true }
++function review() {
++  const tx = structuredClone(raw.swapTransaction), outer = decodeFunctionData({ abi: p.EXECUTE_ABI, data: tx.data })
++  const canonical = encodeFunctionData({ abi: p.EXECUTE_ABI, functionName: 'execute', args: outer.args })
++  tx.data = encodeFunctionData({ abi: p.EXECUTE_ABI, functionName: 'execute', args: [outer.args[0], outer.args[1], BigInt(Math.floor(base / 1000) + 120)] }) + tx.data.slice(canonical.length)
++  return { request, transaction: tx, estimatedOutput: raw.quote.output.amount, requiredMinimum: raw.quote.output.minimumAmount,
++    requestStartedAt: base, expiresAt: base + 30000, routerHash: p.ARC_ROUTER_HASH, blockNumber: '27114546', gasLimit: '130000',
++    maxFeePerGas: '2000000000', maxPriorityFeePerGas: '0', networkFee: '260000000000000', nativeBalance: '100000000000000000000',
++    simulation: 'passed', writesEnabled: false, executionBound: false, quoteId: raw.quote.quoteId }
++}
++function reader(options = {}) {
++  const state = { wall: base + (options.skew ?? 0), mono: 1000 }
++  const r = createUniswapArcPreviewReader(() => options.context ?? ctx, async (_url, init) => {
++    state.mono += options.rtt ?? 50; state.wall += options.rtt ?? 50
++    if (options.transportError) throw new Error('secret-server-payload')
++    const headers = { 'X-Preview-Request-Id': init.headers['X-Preview-Request-Id'], 'X-Preview-Server-Time': String(base + (options.preparation ?? 0)), ...options.headers }
++    return options.response ?? Response.json(options.review ?? review(), { headers, status: options.status ?? 200 })
++  }, { wallNow: () => state.wall, monotonicNow: () => state.mono })
++  return { r, state }
++}
++let count = 0
++async function test(name, run) { await run(); count++; console.log(`PASS ${name}`) }
++await test('fixed client/server clock offsets are not quote age; all economics remain enforced', async () => {
++  for (const skew of [-3600000, -60000, 0, 60000, 3600000]) {
++    const { r } = reader({ skew })
++    await r.read(request)
++    assert.ok(r.current(request)); assert.ok(r.remainingMs(request) <= 29950)
++  }
++})
++await test('monotonic expiry and full measured RTT consume the original TTL without any tolerance extension', async () => {
++  const { r, state } = reader(); await r.read(request)
++  state.mono += 10000; state.wall += 10000
++  assert.equal(r.remainingMs(request), 19950)
++  state.mono += 20000; state.wall += 20000
++  assert.equal(r.current(request), null)
++  await assert.rejects(reader({ rtt: 19000, preparation: 19000 }).r.read(request), error => error.code === 'expired')
++  await assert.rejects(reader({ rtt: 22000 }).r.read(request), error => error.code === 'timing')
++})
++await test('wall-clock rollback never extends TTL; forward jumps/suspension and monotonic reset invalidate', async () => {
++  const back = reader(); await back.r.read(request)
++  back.state.mono += 31000; back.state.wall -= 3600000
++  assert.equal(back.r.current(request), null)
++  const forward = reader(); await forward.r.read(request); forward.state.wall += 3600000
++  assert.equal(forward.r.current(request), null)
++  const reset = reader(); await reset.r.read(request); reset.state.mono = 0
++  assert.equal(reset.r.current(request), null)
++})
++await test('missing/malformed/unsafe server time and absent/mismatched request nonce reject replay', async () => {
++  for (const headers of [{ 'X-Preview-Server-Time': '' }, { 'X-Preview-Server-Time': 'NaN' }, { 'X-Preview-Server-Time': '9007199254740992' },
++    { 'X-Preview-Server-Time': String(base - 1) }, { 'X-Preview-Request-Id': '' }, { 'X-Preview-Request-Id': crypto.randomUUID() }]) {
++    await assert.rejects(reader({ headers }).r.read(request), error => error.code === 'timing')
++  }
++})
++await test('expired quote, false simulation and economic mismatch remain blocked independent of clock offset', async () => {
++  for (const [change, expected] of [[{ expiresAt: base - 1 }, 'expired'], [{ executionBound: true }, 'policy'], [{ estimatedOutput: '999999999999' }, 'policy'], [{ simulation: 'failed' }, 'policy']]) {
++    await assert.rejects(reader({ skew: -3600000, review: { ...review(), ...change } }).r.read(request), error => error.code === expected)
++  }
++})
++await test('request mismatch and changed wallet are classified separately from HTTP and economic rejection', async () => {
++  await assert.rejects(reader({ review: { ...review(), request: { ...request, amount: '0.1' } } }).r.read(request), error => error.code === 'context')
++  await assert.rejects(reader({ context: { ...ctx, connected: false } }).r.read(request), error => error.code === 'context')
++})
++await test('HTTP/transport/JSON failures expose only allowlisted stage messages and bounded status', async () => {
++  for (const [status, code] of [[403, 'http_origin'], [429, 'http_rate'], [503, 'http_unavailable'], [404, 'http_route'], [400, 'http_request']]) {
++    await assert.rejects(reader({ status }).r.read(request), error => error.code === code && error.status === status && uniswapArcPreviewErrorMessage(error).includes(`HTTP ${status}`))
++  }
++  await assert.rejects(reader({ transportError: true }).r.read(request), error => error.code === 'transport' && !uniswapArcPreviewErrorMessage(error).includes('secret'))
++  await assert.rejects(reader({ response: Response.json({ bad: true }) }).r.read(request), error => error.code === 'response')
++  assert.equal(uniswapArcPreviewErrorMessage(new Error('private-key-secret')).includes('private-key-secret'), false)
++  assert.ok(uniswapArcPreviewErrorMessage(new ArcPreviewError('policy')).includes('safety'))
++})
++await test('actual API handler binds successful response to request nonce and stamps checked server time; origin remains strict', async () => {
++  const oldPrepare = server.prepareArcPreview, oldOrigin = process.env.UNISWAP_ARC_ALLOWED_ORIGIN
++  server.prepareArcPreview = async () => review()
++  process.env.UNISWAP_ARC_ALLOWED_ORIGIN = 'https://allowed.test'
++  async function invoke(headers) {
++    const result = { headers: {}, status: 0, body: null }
++    const response = { setHeader(k, v) { result.headers[k] = v }, status(n) { result.status = n; return response }, json(v) { result.body = v } }
++    await handler({ method: 'POST', headers, body: request }, response)
++    return result
++  }
++  try {
++    const id = crypto.randomUUID(), headers = { origin: 'https://allowed.test', 'content-type': 'application/json', 'x-preview-request-id': id }
++    const success = await invoke(headers)
++    assert.equal(success.status, 200); assert.equal(success.headers['X-Preview-Request-Id'], id)
++    assert.ok(Number(success.headers['X-Preview-Server-Time']) >= base)
++    assert.equal(success.headers['Cache-Control'], 'no-store')
++    assert.equal((await invoke({ ...headers, origin: 'https://other.test' })).status, 403)
++    assert.equal((await invoke({ ...headers, 'x-preview-request-id': 'arbitrary-header-injection' })).status, 400)
++    server.prepareArcPreview = async () => ({ ...review(), expiresAt: base - 1 })
++    assert.equal((await invoke(headers)).status, 503)
++  } finally {
++    server.prepareArcPreview = oldPrepare
++    if (oldOrigin === undefined) delete process.env.UNISWAP_ARC_ALLOWED_ORIGIN; else process.env.UNISWAP_ARC_ALLOWED_ORIGIN = oldOrigin
++  }
++})
++assert.equal(network, 0)
++console.log(`${count} timing/error/API protocol groups PASS; zero external requests or transactions.`)
+diff --git a/scripts/verify-uniswap-arc-ui.mjs b/scripts/verify-uniswap-arc-ui.mjs
+--- a/scripts/verify-uniswap-arc-ui.mjs
++++ b/scripts/verify-uniswap-arc-ui.mjs
+@@ -16,7 +16,7 @@
+ const p = require(`${root}src/lib/uniswapArcPolicy.ts`)
+ const service = require(`${root}api/_lib/uniswap-arc-preview.ts`)
+ const { uniswapArcDevPreview } = require(`${root}api/_lib/uniswap-arc-dev.ts`)
+-const { decodeFunctionData, encodeFunctionData } = require('viem')
++const { decodeFunctionData, encodeFunctionData, decodeAbiParameters, encodeAbiParameters } = require('viem')
+ const evidence = Object.fromEntries(['EURC', 'cirBTC'].map(symbol => [symbol, JSON.parse(readFileSync(`${root}scripts/fixtures/uniswap-arc/USDC-${symbol}.json`, 'utf8'))]))
+ const runtime = readFileSync(`${root}scripts/fixtures/uniswap-arc/router-runtime.hex`, 'utf8').trim()
+ let upstreamCalls = 0
+@@ -35,7 +35,26 @@
+   const decoded = decodeFunctionData({ abi: p.EXECUTE_ABI, data: raw.swapTransaction.data })
+   const canonical = encodeFunctionData({ abi: p.EXECUTE_ABI, functionName: 'execute', args: decoded.args })
+   const suffix = raw.swapTransaction.data.slice(canonical.length)
+-  raw.swapTransaction.data = encodeFunctionData({ abi: p.EXECUTE_ABI, functionName: 'execute', args: [decoded.args[0], decoded.args[1], BigInt(Math.floor(Date.now() / 1000) + 120)] }) + suffix
++  const amount = BigInt(body.amount), output = BigInt(raw.quote.output.amount) * amount / 1000000n
++  const minimum = p.minimumAtSlippage(output, Math.round(body.slippageTolerance * 100))
++  const inputs = [...decoded.args[1]]
++  if (symbol === 'EURC') {
++    const [actions, params] = decodeAbiParameters(p.V4_ENVELOPE, inputs[0])
++    const updated = [...params], [swap] = decodeAbiParameters(p.V4_PATH, params[0])
++    updated[0] = encodeAbiParameters(p.V4_PATH, [{ ...swap, amountIn: amount, amountOutMinimum: minimum }])
++    inputs[0] = encodeAbiParameters(p.V4_ENVELOPE, [actions, updated])
++  } else {
++    const values = [...decodeAbiParameters(p.V3_INPUT, inputs[0])]
++    values[1] = amount; values[2] = minimum
++    inputs[0] = encodeAbiParameters(p.V3_INPUT, values)
++  }
++  raw.quote.input.amount = raw.quote.input.maximumAmount = amount.toString()
++  raw.quote.output.amount = output.toString(); raw.quote.output.minimumAmount = minimum.toString()
++  raw.quote.slippage = body.slippageTolerance
++  Object.assign(raw.quote.aggregatedOutputs[0], { amount: output.toString(), minAmount: minimum.toString() })
++  Object.assign(raw.quote.route[0][0], { amountIn: amount.toString(), amountOut: output.toString() })
++  raw.swapTransaction.value = (amount * 10n ** 12n).toString()
++  raw.swapTransaction.data = encodeFunctionData({ abi: p.EXECUTE_ABI, functionName: 'execute', args: [decoded.args[0], inputs, BigInt(Math.floor(Date.now() / 1000) + 120)] }) + suffix
+   raw.isTokenApprovalApplicable = false; raw.permitData = null
+   return Response.json(raw)
+ } })
+@@ -71,6 +90,11 @@
+   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] })
+   const page = await browser.newPage()
+   page.setDefaultTimeout(15000)
++  await page.addInitScript(({ skew }) => {
++    const originalNow = Date.now.bind(Date)
++    window.uniswapUiClockSkew = skew
++    Date.now = () => originalNow() + window.uniswapUiClockSkew
++  }, { skew: Number(process.env.UNISWAP_UI_CLOCK_SKEW_MS ?? 0) })
+   page.on('pageerror', error => pageErrors.push(error.message))
+   await page.route('**/*', async route => {
+     const req = route.request()
+@@ -78,13 +102,16 @@
+     if (new URL(req.url()).pathname !== '/api/uniswap-arc-preview') return route.continue()
+     apiCalls++; const input = req.postDataJSON(); requests.push({ input, headers: req.headers() })
+     if (mode === 'held') await new Promise(resolve => { held = resolve })
+-    if (mode === 'error') return route.fulfill({ status: 503, json: { error: 'blocked', secret: 'never-display-upstream' } })
++    if (mode === 'error' || mode === 'origin' || mode === 'rate') return route.fulfill({ status: mode === 'origin' ? 403 : mode === 'rate' ? 429 : 503, json: { error: 'blocked', secret: 'never-display-upstream' } })
+     try {
+       const review = await prepare(input, 'synthetic-server-only-test-key')
+       if (mode === 'forged-output') review.estimatedOutput = '99999999999999999'
+       if (mode === 'expired') review.expiresAt = Date.now() - 1
+       if (mode === 'write-flag') review.executionBound = true
+-      await route.fulfill({ json: review })
++      const headers = { 'X-Preview-Request-Id': req.headers()['x-preview-request-id'], 'X-Preview-Server-Time': String(Date.now()) }
++      if (mode === 'missing-timing') delete headers['X-Preview-Server-Time']
++      if (mode === 'wrong-nonce') headers['X-Preview-Request-Id'] = crypto.randomUUID()
++      await route.fulfill({ json: review, headers })
+     } catch { await route.fulfill({ status: 503, json: { error: 'blocked' } }) }
+   })
+   await page.goto(base + '/__uniswap_ui_test')
+@@ -170,6 +197,30 @@
+     assert.equal((await page.locator('body').innerText()).includes('never-display-upstream'), false)
+     assert.equal((await page.locator('body').innerText()).includes('synthetic-server-only-test-key'), false)
+   })
++  await test('HTTP failures identify origin/rate/service stages without exposing server payloads', async () => {
++    for (const [value, text] of [['origin', 'This site address is not allowed'], ['rate', 'Too many preview requests'], ['error', 'The server could not verify a current quote']]) {
++      mode = value; await preview.click(); await page.getByRole('alert').filter({ hasText: text }).waitFor()
++      assert.equal(await receive().count(), 0)
++    }
++  })
++  await test('missing freshness envelope or mismatched request nonce is a precise timing failure', async () => {
++    for (const value of ['missing-timing', 'wrong-nonce']) {
++      mode = value; await preview.click(); await page.getByRole('alert').filter({ hasText: 'Preview freshness could not be verified' }).waitFor()
++      assert.equal(await receive().count(), 0)
++    }
++  })
++  await test('browser clock ahead or behind server still displays verified 0.1-USDC EURC quote with bounded TTL', async () => {
++    for (const skew of [-60000, 60000, -3600000, 3600000]) {
++      await page.evaluate(value => { window.uniswapUiClockSkew = value }, skew)
++      mode = 'normal'; await amount.fill('0.1'); await preview.click()
++      await page.getByRole('heading', { name: 'Read-only simulation passed · Execution disabled' }).waitFor()
++      assert.equal(await receive().innerText(), '0.089011 EURC')
++      assert.equal(await page.getByText('0.088565 EURC', { exact: true }).count(), 1)
++      const ttl = await page.locator('dt').filter({ hasText: /^Freshness remaining$/ }).locator('..').locator('dd').innerText()
++      assert.ok(parseInt(ttl) > 0 && parseInt(ttl) <= 30)
++    }
++    await page.evaluate(() => { window.uniswapUiClockSkew = 0 })
++  })
+   await test('expiry timer removes previously displayed output without another request', async () => {
+     await success(); const before = apiCalls
+     await page.clock.install(); await page.clock.fastForward(31000)
+diff --git a/src/components/UniswapArcPreview.tsx b/src/components/UniswapArcPreview.tsx
+--- a/src/components/UniswapArcPreview.tsx
++++ b/src/components/UniswapArcPreview.tsx
+@@ -3,7 +3,7 @@
+ import { formatUnits } from 'viem'
+ import { Container } from './ui'
+ import { ARC_OUTPUTS, ARC_ROUTER, UNISWAP_ARC_WRITES_ENABLED, requestKey, usdcAmount, validateArcRequest, type ArcRequest, type ArcReview } from '../lib/uniswapArcPolicy'
+-import { createUniswapArcPreviewReader, type ArcWalletContext } from '../lib/uniswapArcPreview'
++import { ArcPreviewError, createUniswapArcPreviewReader, uniswapArcPreviewErrorMessage, type ArcWalletContext } from '../lib/uniswapArcPreview'
+ 
+ export default function UniswapArcPreview() {
+   const { address, isConnected, chainId } = useAccount()
+@@ -13,7 +13,7 @@
+   const [review, setReview] = useState<ArcReview | null>(null)
+   const [loading, setLoading] = useState(false)
+   const [error, setError] = useState<string | null>(null)
+-  const [now, setNow] = useState(Date.now)
++  const [, setTick] = useState(0)
+   const wallet = useRef<ArcWalletContext>({ owner: '', connected: false, chainId: 0 })
+   wallet.current = { owner: address ?? '', connected: isConnected, chainId: chainId ?? 0 }
+   const [reader] = useState(() => createUniswapArcPreviewReader(() => wallet.current))
+@@ -26,7 +26,8 @@
+     } catch { /* Incomplete or out-of-policy input never starts a request. */ }
+   }
+   const contextKey = JSON.stringify([address, isConnected, chainId, tokenOut, amount, slippageBps])
+-  const current = review && request ? reader.current(request, Math.max(now, Date.now())) : null
++  const current = review && request ? reader.current(request) : null
++  const remainingMs = current && request ? reader.remainingMs(request) : 0
+ 
+   function invalidate() {
+     generation.current++
+@@ -40,7 +41,7 @@
+     return () => { generation.current++; reader.invalidate() }
+   }, [contextKey, reader])
+   useEffect(() => {
+-    const timer = setInterval(() => setNow(Date.now()), 500)
++    const timer = setInterval(() => setTick(tick => tick + 1), 500)
+     const hidden = () => { if (document.hidden) invalidate() }
+     document.addEventListener('visibilitychange', hidden)
+     return () => { clearInterval(timer); document.removeEventListener('visibilitychange', hidden) }
+@@ -55,11 +56,11 @@
+     try {
+       const result = await reader.read(input)
+       if (generation.current === expected && reader.current(input) && requestKey(result.request) === requestKey(input)) {
+-        setNow(Date.now())
++        setTick(tick => tick + 1)
+         setReview(result)
+-      }
+-    } catch {
+-      if (generation.current === expected) setError('Preview blocked or unavailable. No transaction is authorized. Check your wallet, network and amount, then request a new preview.')
++      } else if (generation.current === expected) setError(uniswapArcPreviewErrorMessage(new ArcPreviewError('expired')))
++    } catch (cause) {
++      if (generation.current === expected) setError(uniswapArcPreviewErrorMessage(cause))
+     } finally {
+       if (generation.current === expected) setLoading(false)
+     }
+@@ -112,7 +113,7 @@
+               <QuoteLine label="Network fee ceiling for this preview" value={`${formatUnits(BigInt(current.networkFee), 18)} USDC`} />
+               <QuoteLine label="Native balance at simulation block" value={`${formatUnits(BigInt(current.nativeBalance), 18)} USDC`} />
+               <QuoteLine label="Simulation block" value={current.blockNumber} />
+-              <QuoteLine label="Freshness remaining" value={`${Math.max(0, Math.ceil((current.expiresAt - now) / 1000))} seconds`} />
++              <QuoteLine label="Freshness remaining" value={`${Math.ceil(remainingMs / 1000)} seconds`} />
+             </dl>
+             <p className="text-xs text-slate-500">A simulation is not a completed transaction. Fee shown is a conservative budget, not a charged fee. No approval or Permit2 signature is required by this verified plan. Refresh after expiry or any wallet, network or input change.</p>
+           </> : <p role="status" className="text-sm text-slate-500">{loading ? 'Checking current quote, calldata, balance and gas…' : review ? 'Preview expired or invalidated. Request a new preview.' : 'No current verified preview. No output or fee is assumed.'}</p>}
+diff --git a/src/lib/uniswapArcPreview.ts b/src/lib/uniswapArcPreview.ts
+--- a/src/lib/uniswapArcPreview.ts
++++ b/src/lib/uniswapArcPreview.ts
+@@ -1,51 +1,121 @@
+ import { requestKey, validateArcRequest, validateArcReview, type ArcRequest, type ArcReview } from './uniswapArcPolicy'
+ 
+ export interface ArcWalletContext { owner: string; chainId: number; connected: boolean }
++export type ArcPreviewErrorCode = 'http_origin' | 'http_rate' | 'http_unavailable' | 'http_route' | 'http_request' | 'transport' | 'timeout' | 'response' | 'timing' | 'expired' | 'context' | 'policy' | 'busy' | 'cancelled'
++export class ArcPreviewError extends Error {
++  constructor(readonly code: ArcPreviewErrorCode, readonly status?: number) { super(code); this.name = 'ArcPreviewError' }
++}
++export function uniswapArcPreviewErrorMessage(error: unknown): string {
++  const code = error instanceof ArcPreviewError ? error.code : 'response'
++  const status = error instanceof ArcPreviewError && error.status ? ` (HTTP ${error.status})` : ''
++  const messages: Record<ArcPreviewErrorCode, string> = {
++    http_origin: `This site address is not allowed by the preview server${status}. The server origin configuration must match the address in your browser.`,
++    http_rate: `Too many preview requests${status}. Wait a minute before requesting another quote.`,
++    http_unavailable: `The server could not verify a current quote${status}. No transaction is authorized.`,
++    http_route: `The preview API route is unavailable${status}. Open the app through its API-enabled server.`,
++    http_request: `The preview request was rejected${status}. No transaction is authorized.`,
++    transport: 'The preview server could not be reached. No HTTP response was received.',
++    timeout: 'The preview request timed out. Request a fresh quote; no transaction is authorized.',
++    response: 'The preview server returned an invalid or incompatible response. No quote was accepted.',
++    timing: 'Preview freshness could not be verified. The app and API must use the matching preview protocol; no expired quote was accepted.',
++    expired: 'The quote expired during verification. Request a fresh preview.',
++    context: 'The wallet, network or quote inputs changed. Request a fresh preview for the current wallet.',
++    policy: 'The quote failed transaction safety checks. Its output and fees cannot be displayed as verified.',
++    busy: 'A preview request for this wallet is still finishing. Wait for it to finish before requesting another.',
++    cancelled: 'The preview was cancelled after the page or wallet context changed.',
++  }
++  return messages[code]
++}
+ const pendingWallets = new Set<string>()
++interface Clock { wallNow(): number; monotonicNow(): number }
++const browserClock: Clock = { wallNow: () => Date.now(), monotonicNow: () => performance.now() }
+ // No wallet provider, signing adapter or direct Uniswap API access in the browser.
+-export function createUniswapArcPreviewReader(getContext: () => ArcWalletContext, fetcher: typeof fetch = fetch) {
++export function createUniswapArcPreviewReader(getContext: () => ArcWalletContext, fetcher: typeof fetch = fetch, clock: Clock = browserClock) {
+   let generation = 0
+   let current: ArcReview | null = null
+   let controller: AbortController | null = null
++  let receivedMono = 0, receivedWall = 0, serverUpperAtReceipt = 0
+   function invalidate() { generation++; current = null; controller?.abort() }
++  function serverNow(localWall = clock.wallNow()) {
++    const monoElapsed = clock.monotonicNow() - receivedMono
++    const wallElapsed = localWall - receivedWall
++    if (!Number.isFinite(monoElapsed) || monoElapsed < 0 || !Number.isFinite(wallElapsed)) throw new ArcPreviewError('timing')
++    // A forward wall-clock jump expires conservatively. A backward jump never extends TTL.
++    return serverUpperAtReceipt + Math.ceil(Math.max(monoElapsed, wallElapsed, 0))
++  }
++  function checked(expectedRequest: ArcRequest, localWall?: number): ArcReview | null {
++    if (!current) return null
++    try {
++      if (requestKey(current.request) !== requestKey(expectedRequest)) throw new ArcPreviewError('context')
++      validateArcReview(current, getContext(), serverNow(localWall))
++      return structuredClone(current)
++    } catch { invalidate(); return null }
++  }
+   return {
+     invalidate,
+-    current(expectedRequest: ArcRequest, now = Date.now()): ArcReview | null {
+-      if (!current) return null
+-      try {
+-        if (requestKey(current.request) !== requestKey(expectedRequest)) throw new Error('request_context_changed')
+-        validateArcReview(current, getContext(), now)
+-        return structuredClone(current)
+-      } catch { invalidate(); return null }
++    current: checked,
++    remainingMs(expectedRequest: ArcRequest): number {
++      const review = checked(expectedRequest)
++      return review ? Math.max(0, Math.floor(review.expiresAt - serverNow())) : 0
+     },
+     async read(input: ArcRequest): Promise<ArcReview> {
+       const request = validateArcRequest(input)
+       const owner = request.owner.toLowerCase()
+-      if (pendingWallets.has(owner)) throw new Error('preview_busy')
++      if (pendingWallets.has(owner)) throw new ArcPreviewError('busy')
+       const context = getContext()
+-      if (!context.connected || context.chainId !== 5042 || context.owner.toLowerCase() !== owner) throw new Error('wallet_context_changed')
++      if (!context.connected || context.chainId !== 5042 || context.owner.toLowerCase() !== owner) throw new ArcPreviewError('context')
+       invalidate()
+       const version = generation
+       const expectedKey = requestKey(request)
+-      const startedAt = Date.now()
++      const requestId = crypto.randomUUID()
++      const startedMono = clock.monotonicNow()
+       const abort = new AbortController(); controller = abort
+-      const timer = setTimeout(() => abort.abort(), 22000)
++      let timedOut = false
++      const timer = setTimeout(() => { timedOut = true; abort.abort() }, 22000)
+       pendingWallets.add(owner)
+       try {
+-        const response = await fetcher('/api/uniswap-arc-preview', { method: 'POST', credentials: 'same-origin',
+-          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request), signal: abort.signal, redirect: 'error' })
+-        if (!response.ok || !response.body || !response.headers.get('content-type')?.includes('application/json')) throw new Error('preview_blocked')
++        let response: Response
++        try {
++          response = await fetcher('/api/uniswap-arc-preview', { method: 'POST', credentials: 'same-origin', cache: 'no-store',
++            headers: { 'Content-Type': 'application/json', 'X-Preview-Request-Id': requestId }, body: JSON.stringify(request), signal: abort.signal, redirect: 'error' })
++        } catch { throw new ArcPreviewError(timedOut ? 'timeout' : version !== generation ? 'cancelled' : 'transport') }
++        if (!response.ok) {
++          const status = response.status
++          throw new ArcPreviewError(status === 403 ? 'http_origin' : status === 429 ? 'http_rate' : status === 404 || status === 405 ? 'http_route' : status >= 500 ? 'http_unavailable' : 'http_request', status)
++        }
++        if (!response.body || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') throw new ArcPreviewError('response')
+         const reader = response.body.getReader(); const chunks: Uint8Array[] = []; let size = 0
+         try {
+-          while (true) { const chunk = await reader.read(); if (chunk.done) break; size += chunk.value.length; if (size > 131072) throw new Error('response_too_large'); chunks.push(chunk.value) }
++          while (true) { const chunk = await reader.read(); if (chunk.done) break; size += chunk.value.length; if (size > 131072) throw new ArcPreviewError('response'); chunks.push(chunk.value) }
+         } finally { await reader.cancel().catch(() => undefined) }
+         const bytes = new Uint8Array(size); let offset = 0
+         for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length }
+-        const review = JSON.parse(new TextDecoder().decode(bytes)) as ArcReview
+-        if (version !== generation || abort.signal.aborted || requestKey(review.request) !== expectedKey || review.requestStartedAt < startedAt - 2000 || review.requestStartedAt > Date.now()) throw new Error('stale_preview')
+-        validateArcReview(review, getContext())
++        let review: ArcReview
++        try { review = JSON.parse(new TextDecoder().decode(bytes)) as ArcReview } catch { throw new ArcPreviewError('response') }
++        if (version !== generation || abort.signal.aborted) throw new ArcPreviewError(timedOut ? 'timeout' : 'cancelled')
++        if (!review || typeof review !== 'object' || !review.request) throw new ArcPreviewError('response')
++        if (requestKey(review.request) !== expectedKey) throw new ArcPreviewError('context')
++        const serverTimeText = response.headers.get('X-Preview-Server-Time')
++        if (response.headers.get('X-Preview-Request-Id') !== requestId || !serverTimeText || !/^[1-9]\d{0,15}$/.test(serverTimeText)) throw new ArcPreviewError('timing')
++        const serverTime = Number(serverTimeText)
++        const finishedMono = clock.monotonicNow(), roundTrip = finishedMono - startedMono
++        if (!Number.isSafeInteger(serverTime) || !Number.isFinite(roundTrip) || roundTrip < 0 || roundTrip >= 22000 || serverTime < review.requestStartedAt) throw new ArcPreviewError('timing')
++        // The full measured RTT is an upper bound on time since the server stamped its response.
++        // Subtract it from remaining validity rather than adding any clock-skew tolerance to TTL.
++        const upper = serverTime + Math.ceil(roundTrip)
++        if (!Number.isSafeInteger(upper)) throw new ArcPreviewError('timing')
++        try { validateArcReview(review, getContext(), upper) } catch (cause) {
++          const code = cause instanceof Error ? cause.message : ''
++          throw new ArcPreviewError(code === 'quote_expired' || code === 'deadline' ? 'expired' : code === 'wallet_context_changed' ? 'context' : 'policy')
++        }
++        receivedMono = finishedMono; receivedWall = clock.wallNow(); serverUpperAtReceipt = upper
+         current = structuredClone(review)
+         return structuredClone(review)
++      } catch (cause) {
++        if (timedOut) throw new ArcPreviewError('timeout')
++        if (version !== generation) throw new ArcPreviewError('cancelled')
++        if (cause instanceof ArcPreviewError) throw cause
++        throw new ArcPreviewError('response')
+       } finally { clearTimeout(timer); pendingWallets.delete(owner) }
+     },
+   }
